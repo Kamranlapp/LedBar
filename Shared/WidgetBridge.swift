@@ -5,7 +5,38 @@ struct WidgetState: Codable, Equatable {
     var level = 0
     var configured = false
     var delayedEnabled = false
+    var stripNames: [String] = []
+    var stripIDs: [String] = []
+    var stripLevels: [Int] = []
     var updated = Date.distantPast
+
+    private enum CodingKeys: String, CodingKey {
+        case online, level, configured, delayedEnabled, stripNames, stripIDs, stripLevels, updated
+    }
+
+    init(online: Bool = false, level: Int = 0, configured: Bool = false, delayedEnabled: Bool = false,
+         stripNames: [String] = [], stripIDs: [String] = [], stripLevels: [Int] = [], updated: Date = .distantPast) {
+        self.online = online
+        self.level = level
+        self.configured = configured
+        self.delayedEnabled = delayedEnabled
+        self.stripNames = stripNames
+        self.stripIDs = stripIDs
+        self.stripLevels = stripLevels
+        self.updated = updated
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        online = try values.decodeIfPresent(Bool.self, forKey: .online) ?? false
+        level = try values.decodeIfPresent(Int.self, forKey: .level) ?? 0
+        configured = try values.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        delayedEnabled = try values.decodeIfPresent(Bool.self, forKey: .delayedEnabled) ?? false
+        stripNames = try values.decodeIfPresent([String].self, forKey: .stripNames) ?? []
+        stripIDs = try values.decodeIfPresent([String].self, forKey: .stripIDs) ?? []
+        stripLevels = try values.decodeIfPresent([Int].self, forKey: .stripLevels) ?? []
+        updated = try values.decodeIfPresent(Date.self, forKey: .updated) ?? .distantPast
+    }
 }
 struct WidgetRequest: Codable { let id: UUID; let action: String; let created: Date }
 struct WidgetResponse: Codable { let error: String? }

@@ -1,5 +1,6 @@
 import Foundation
 import WidgetKit
+import AppKit
 
 @MainActor
 final class WidgetHost {
@@ -23,7 +24,7 @@ final class WidgetHost {
         let topics = strips.compactMap { strip in config.topics.first { $0.id == strip.topic && $0.isValid }?.path }
         let level = strips.isEmpty ? 0 : Int((Double(strips.reduce(0) { $0 + (mqtt.levels[$1.id] ?? 12) }) / Double(strips.count)).rounded())
         let delayed = config.broker.delayedPublishEnabled ?? (config.broker.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "broker.emqx.io")
-        var state = WidgetState(online: mqtt.status == .online, level: level, configured: !strips.isEmpty && topics.count == strips.count, delayedEnabled: delayed, updated: Date())
+        var state = WidgetState(online: mqtt.status == .online, level: level, configured: !strips.isEmpty && topics.count == strips.count, delayedEnabled: delayed, stripNames: strips.map(\.name), stripIDs: strips.map { $0.id.uuidString }, stripLevels: strips.map { mqtt.levels[$0.id] ?? 12 }, updated: Date())
         try? WidgetBridge.write(state, file: "state.json")
         state.updated = .distantPast
         if lastVisual != state {
@@ -42,12 +43,43 @@ final class WidgetHost {
                 let error = await self.perform(request.action)
                 try? WidgetBridge.write(WidgetResponse(error: error), file: "response-\(request.id.uuidString).json")
                 self.processing.remove(request.id)
+                if request.action == "power" {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        NSApp.terminate(nil)
+                    }
+                }
             }
         }
     }
     private func perform(_ action: String) async -> String? {
         let config = sync.config
         let topics = config.strips.compactMap { strip in config.topics.first { $0.id == strip.topic && $0.isValid }?.path }
+        if action.hasPrefix("level|") {
+            let parts = action.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 3, let level = Int(parts[2]), (0...12).contains(level) else { return "Некорректный уровень яркости." }
+            if parts[1] == "all" {
+                guard !topics.isEmpty, topics.count == config.strips.count else { return "Проверьте настройки топиков LedBar." }
+                for topic in Set(topics) where !mqtt.publish(topic: topic, payload: String(level)) { return "Не удалось отправить яркость." }
+                return nil
+            }
+            guard let id = UUID(uuidString: String(parts[1])), let strip = config.strips.first(where: { $0.id == id }),
+                  let topic = config.topics.first(where: { $0.id == strip.topic && $0.isValid })?.path else { return "Для этой ленты не настроен топик." }
+            return mqtt.publish(topic: topic, payload: String(level)) ? nil : "Не удалось отправить яркость."
+        }
+        switch action {
+        case "check":
+            mqtt.checkConnection()
+            return nil
+        case "settings":
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.sendAction(NSSelectorFromString("showSettingsWindow:"), to: nil, from: nil)
+            return nil
+        case "power":
+            return nil
+        default:
+            break
+        }
         guard mqtt.status == .online, !topics.isEmpty, topics.count == config.strips.count else { return "Нет подключения или не настроены топики лент." }
         switch action {
         case "cinema":

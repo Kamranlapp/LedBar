@@ -12,10 +12,16 @@ for size in 16 32 128 256 512; do
     double=$((size * 2))
     sips -z "$double" "$double" Assets/LedBar.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
-iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/LedBar.icns"
+if ! iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/LedBar.icns"; then
+    if [[ ! -s "$bundle/Contents/Resources/LedBar.icns" ]]; then
+        printf '%s\n' "Could not generate the app icon and no existing icon is available." >&2
+        exit 1
+    fi
+    printf '%s\n' "Using the existing app icon."
+fi
 cp Info.plist "$bundle/Contents/Info.plist"
 architecture="$(uname -m)"
-swiftc -O -target "$architecture-apple-macos14.0" Sources/*.swift Shared/*.swift -o "$bundle/Contents/MacOS/LedBar"
+swiftc -O -module-cache-path "${TMPDIR:-/tmp}/ledbar-swift-module-cache" -target "$architecture-apple-macos14.0" Sources/*.swift Shared/*.swift -o "$bundle/Contents/MacOS/LedBar"
 xcodebuild -quiet -project Widget/LedBarWidget.xcodeproj -scheme LedBarWidget -configuration Release -derivedDataPath "$PWD/build/widget-build" build CODE_SIGNING_ALLOWED=NO
 mkdir -p "$bundle/Contents/PlugIns"
 ditto "$PWD/build/widget-build/Build/Products/Release/LedBarWidget.appex" "$bundle/Contents/PlugIns/LedBarWidget.appex"

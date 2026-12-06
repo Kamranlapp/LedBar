@@ -16,6 +16,10 @@ struct LedBarApp: App {
         Settings {
             SyncedPreferences(sync: delegate.sync, mqtt: mqtt)
         }
+
+        Window("Предпросмотр виджета", id: "widget-preview") {
+            WidgetPreviewWindow(sync: delegate.sync, mqtt: mqtt)
+        }
     }
 }
 
@@ -93,6 +97,7 @@ final class LedBarDelegate: NSObject, NSApplicationDelegate {
 struct Controls: View {
     let config: Configuration
     @ObservedObject var mqtt: MQTT
+    @Environment(\.openWindow) private var openWindow
     private var levels: [UUID: Int] { mqtt.levels }
 
     @GestureState private var masterPreview: CGFloat?
@@ -124,6 +129,12 @@ struct Controls: View {
                 Text("LedBar").font(.headline)
                 Spacer()
                 HStack(spacing: 9) {
+                    Button {
+                        openWindow(id: "widget-preview")
+                    } label: {
+                        Label("Предпросмотр", systemImage: "rectangle.on.rectangle")
+                    }
+                    .help("Открыть предпросмотр виджета")
                     ConnectionStatus(mqtt: mqtt) {
                         mqtt.checkConnection()
                     }
@@ -202,6 +213,75 @@ struct Controls: View {
         }
         .padding(10)
         .frame(width: 264)
+    }
+}
+
+private struct WidgetPreviewWindow: View {
+    @ObservedObject var sync: ConfigurationSync
+    @ObservedObject var mqtt: MQTT
+
+    private var config: Configuration { sync.config }
+    private var average: Int {
+        guard !config.strips.isEmpty else { return 0 }
+        return Int((Double(config.strips.reduce(0) { $0 + (mqtt.levels[$1.id] ?? 12) }) / Double(config.strips.count)).rounded())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Text("LedBar").font(.title2.bold())
+                Spacer()
+                Label(mqtt.status == .online ? "Подключено" : "Нет связи", systemImage: mqtt.status == .online ? "circle.fill" : "circle.slash")
+                    .font(.caption).foregroundStyle(mqtt.status == .online ? .green : .secondary)
+            }
+            HStack(spacing: 12) {
+                PreviewLevelCard(name: "Все", level: average, symbol: "sparkles")
+                ForEach(Array(config.strips.prefix(3))) { strip in
+                    PreviewLevelCard(name: strip.name, level: mqtt.levels[strip.id] ?? 12, symbol: "lightbulb.led")
+                }
+            }
+            Text("Предпросмотр отображает актуальные уровни. Для изменения яркости используйте ползунки в основном окне LedBar.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(22)
+        .frame(width: 520)
+        .background(.regularMaterial)
+    }
+}
+
+private struct PreviewLevelCard: View {
+    let name: String
+    let level: Int
+    let symbol: String
+    private var fraction: CGFloat { min(1, max(0, CGFloat(level) / 12)) }
+    private let accent = Color(red: 1, green: 0.72, blue: 0.20)
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(accent)
+            GeometryReader { proxy in
+                let width = max(0, proxy.size.width - 14)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.12)).frame(height: 8)
+                    Capsule().fill(LinearGradient(colors: [.yellow, accent], startPoint: .leading, endPoint: .trailing)).frame(width: width * fraction, height: 8)
+                    HStack(spacing: 0) {
+                        ForEach(0..<13, id: \.self) { index in
+                            Circle().fill(.white.opacity(CGFloat(index) / 12 <= fraction ? 0.72 : 0.22)).frame(width: 2, height: 2)
+                            if index < 12 { Spacer(minLength: 0) }
+                        }
+                    }.frame(width: width)
+                    Circle().fill(.white).frame(width: 14, height: 14).overlay(Circle().stroke(accent, lineWidth: 2))
+                        .position(x: 7 + width * fraction, y: proxy.size.height / 2)
+                }.frame(maxHeight: .infinity)
+            }.frame(height: 26)
+            Text(name).font(.system(size: 12, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.7)
+            Text("\(Int((fraction * 100).rounded()))%")
+                .font(.system(size: 11, weight: .medium, design: .rounded).monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 112)
+        .padding(12)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
     }
 }
 
