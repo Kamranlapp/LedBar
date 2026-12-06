@@ -1,0 +1,22 @@
+name: LedBarWidget
+options:
+  deploymentTarget:
+    macOS: '14.0'
+targets:
+  LedBarWidget:
+    type: app-extension
+    platform: macOS
+    sources:
+      - LedBarWidget.swift
+      - ../Shared/WidgetBridge.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kam.ledbar.widget
+        PRODUCT_NAME: LedBarWidget
+        MARKETING_VERSION: '1.2.0'
+        CURRENT_PROJECT_VERSION: '5'
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Info.plist
+        SWIFT_VERSION: '5.0'
+        CODE_SIGNING_ALLOWED: NO
+        SKIP_INSTALL: YES

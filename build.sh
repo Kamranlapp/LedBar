@@ -15,11 +15,20 @@ done
 iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/LedBar.icns"
 cp Info.plist "$bundle/Contents/Info.plist"
 architecture="$(uname -m)"
-swiftc -O -target "$architecture-apple-macos14.0" Sources/*.swift -o "$bundle/Contents/MacOS/LedBar"
-identity="${CODESIGN_IDENTITY:--}"
+swiftc -O -target "$architecture-apple-macos14.0" Sources/*.swift Shared/*.swift -o "$bundle/Contents/MacOS/LedBar"
+xcodebuild -quiet -project Widget/LedBarWidget.xcodeproj -scheme LedBarWidget -configuration Release -derivedDataPath "$PWD/build/widget-build" build CODE_SIGNING_ALLOWED=NO
+mkdir -p "$bundle/Contents/PlugIns"
+ditto "$PWD/build/widget-build/Build/Products/Release/LedBarWidget.appex" "$bundle/Contents/PlugIns/LedBarWidget.appex"
+identity="${CODESIGN_IDENTITY:-Developer ID Application: Kamran Akh (YLAH9S8V4W)}"
 if [[ "$identity" == "-" ]]; then
-    codesign --force --sign - "$bundle"
-else
-    codesign --force --options runtime --timestamp --sign "$identity" "$bundle"
+    printf '%s\n' "Widget requires a code-signing identity from team YLAH9S8V4W." >&2
+    exit 1
+fi
+codesign --force --sign "$identity" --entitlements Widget/Widget.entitlements "$bundle/Contents/PlugIns/LedBarWidget.appex"
+codesign --force --options runtime --timestamp --sign "$identity" --entitlements Widget/App.entitlements "$bundle"
+team="$(codesign -dv --verbose=4 "$bundle" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+if [[ "$team" != "YLAH9S8V4W" ]]; then
+    printf '%s\n' "The widget app group requires a signing identity from team YLAH9S8V4W." >&2
+    exit 1
 fi
 printf '%s\n' "$bundle"

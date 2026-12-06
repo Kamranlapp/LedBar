@@ -5,7 +5,8 @@ LedBar is a lightweight macOS menu bar app for controlling three LED strips over
 ## Requirements
 
 - macOS 14 or later
-- Xcode Command Line Tools
+- Xcode with the macOS SDK
+- A valid code-signing identity from team `YLAH9S8V4W` for the shared widget container
 
 ## Build and launch
 
@@ -36,3 +37,11 @@ Broker passwords are stored separately in each Mac's Keychain and are not includ
 ## Privacy
 
 Broker settings and passwords are not bundled with the app or stored in this repository. Passwords are kept in macOS Keychain; optional settings sync contains no password.
+
+## Widgets and Control Center
+
+The small LedBar widget offers Cinema, delayed off, and brightness − / +. Add it from the macOS widget gallery. On macOS 26 or later, the same actions are also available as separate Control Center controls. LedBar must be running and connected to its MQTT broker. The widget shows the average brightness, and each brightness button sets all configured strips to the new value.
+
+Cinema publishes `0` to `scrn`, `1` to `wall`, and `2` to `sofa`. Delayed off sends `0` to each configured strip after five minutes using EMQX Delayed Publish, so it requires that option to be enabled and supported by the broker. Once acknowledged by the broker, the scheduled messages do not depend on LedBar remaining open.
+
+The widget and app share a macOS app group. Both must be signed by team `YLAH9S8V4W`; the default build uses the local Developer ID Application identity for that team. Set `CODESIGN_IDENTITY` to another valid identity from the same team if needed. Ad-hoc signing cannot access this shared container. The Xcode project for the widget is checked in; XcodeGen is only needed when regenerating it from `Widget/project.yml`.

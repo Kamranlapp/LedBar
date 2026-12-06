@@ -62,6 +62,7 @@ private struct MenuWindowAnimation: NSViewRepresentable {
 final class LedBarDelegate: NSObject, NSApplicationDelegate {
     let mqtt = MQTT()
     let sync = ConfigurationSync()
+    private var widgetHost: WidgetHost?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         var broker = sync.config.broker
@@ -77,6 +78,9 @@ final class LedBarDelegate: NSObject, NSApplicationDelegate {
             broker = config.broker
         }
         sync.start()
+        let host = WidgetHost(mqtt: mqtt, sync: sync)
+        widgetHost = host
+        host.start()
         let notifications = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification] {
             notifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
