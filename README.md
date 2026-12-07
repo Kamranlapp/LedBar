@@ -26,7 +26,7 @@ The app bundle is built at `build/LedBar.app` and opened automatically. You can 
 
 Open LedBar's settings and configure one MQTT broker, then add the topics for your strips. Assign a topic to each strip. The app publishes brightness values from `0` to `12` and subscribes to those topics to reflect updates received from other devices.
 
-Quick commands can publish a different payload to each selected topic. Click a command to publish immediately. Press and hold it for two seconds to schedule the messages for delivery in five minutes. Delayed publishing requires a broker that supports EMQX Delayed Publish and the **EMQX delayed publishing** option enabled in settings. A green outline with a five-minute countdown appears after the broker acknowledges the scheduled messages.
+Quick commands can publish a different payload to each selected topic. Set a delay in seconds for each command; zero sends immediately. Clicking a delayed command schedules it using EMQX Delayed Publish, which must be supported by the broker and enabled in settings. A subtle countdown outline appears after the broker acknowledges the scheduled messages.
 
 ## Sync settings between Macs
 
@@ -40,7 +40,7 @@ Broker settings and passwords are not bundled with the app or stored in this rep
 
 ## Widgets and Control Center
 
-The small LedBar widget offers Cinema, delayed off, and brightness − / +. Add it from the macOS widget gallery. On macOS 26 or later, the same actions are also available as separate Control Center controls. LedBar must be running and connected to its MQTT broker. The widget shows the average brightness, and each brightness button sets all configured strips to the new value.
+Add LedBar widgets from the macOS widget gallery. The small Modes widget displays the first four quick commands from settings and honors their configured delays. The medium Brightness widget shows the average and individual strip levels. On macOS 26 or later, Cinema, delayed off, and brightness − / + are also available as separate Control Center controls. LedBar must be running and connected to its MQTT broker.
 
 Cinema publishes `0` to `scrn`, `1` to `wall`, and `2` to `sofa`. Delayed off sends `0` to each configured strip after five minutes using EMQX Delayed Publish, so it requires that option to be enabled and supported by the broker. Once acknowledged by the broker, the scheduled messages do not depend on LedBar remaining open.
 

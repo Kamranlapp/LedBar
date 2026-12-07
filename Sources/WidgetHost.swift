@@ -24,12 +24,20 @@ final class WidgetHost {
         let topics = strips.compactMap { strip in config.topics.first { $0.id == strip.topic && $0.isValid }?.path }
         let level = strips.isEmpty ? 0 : Int((Double(strips.reduce(0) { $0 + (mqtt.levels[$1.id] ?? 12) }) / Double(strips.count)).rounded())
         let delayed = config.broker.delayedPublishEnabled ?? (config.broker.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "broker.emqx.io")
-        var state = WidgetState(online: mqtt.status == .online, level: level, configured: !strips.isEmpty && topics.count == strips.count, delayedEnabled: delayed, stripNames: strips.map(\.name), stripIDs: strips.map { $0.id.uuidString }, stripLevels: strips.map { mqtt.levels[$0.id] ?? 12 }, updated: Date())
+        let commands = config.commands.prefix(4).map { command in
+            let selected = command.publications.filter { $0.topic != nil && !$0.payload.isEmpty }
+            let valid = !selected.isEmpty && selected.allSatisfy { publication in
+                config.topics.contains { $0.id == publication.topic && $0.isValid } && publication.payload.utf8.count <= 1_048_576
+            }
+            return WidgetCommand(id: command.id.uuidString, name: command.name.isEmpty ? "Команда" : command.name, enabled: valid)
+        }
+        var state = WidgetState(online: mqtt.status == .online, level: level, configured: !strips.isEmpty && topics.count == strips.count, delayedEnabled: delayed, stripNames: strips.map(\.name), stripIDs: strips.map { $0.id.uuidString }, stripLevels: strips.map { mqtt.levels[$0.id] ?? 12 }, commands: commands, updated: Date())
         try? WidgetBridge.write(state, file: "state.json")
         state.updated = .distantPast
         if lastVisual != state {
             lastVisual = state
             WidgetCenter.shared.reloadTimelines(ofKind: "LedBarWidget")
+            WidgetCenter.shared.reloadTimelines(ofKind: "LedBarModesWidget")
         }
         guard let directory = WidgetBridge.directory, let files = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
         for file in files where file.hasPrefix("request-") && file.hasSuffix(".json") {
@@ -55,7 +63,27 @@ final class WidgetHost {
     private func perform(_ action: String) async -> String? {
         let config = sync.config
         let topics = config.strips.compactMap { strip in config.topics.first { $0.id == strip.topic && $0.isValid }?.path }
+        if action.hasPrefix("command|") {
+            guard mqtt.status == .online, let id = UUID(uuidString: String(action.dropFirst("command|".count))),
+                  let command = config.commands.first(where: { $0.id == id }) else { return "Нет подключения или команда не найдена." }
+            let selected = command.publications.filter { $0.topic != nil && !$0.payload.isEmpty }
+            let messages = selected.compactMap { publication -> (String, String)? in
+                guard let topic = config.topics.first(where: { $0.id == publication.topic && $0.isValid }),
+                      publication.payload.utf8.count <= 1_048_576 else { return nil }
+                return (topic.path, publication.payload)
+            }
+            guard !messages.isEmpty, messages.count == selected.count else { return "Проверьте настройки команды." }
+            if command.delaySeconds > 0 {
+                let enabled = config.broker.delayedPublishEnabled ?? (config.broker.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "broker.emqx.io")
+                guard enabled, !mqtt.isScheduling else { return "Отложенная публикация недоступна." }
+                mqtt.schedule(commandID: command.id, messages: messages, delaySeconds: command.delaySeconds)
+                return nil
+            }
+            for (topic, payload) in messages where !mqtt.publish(topic: topic, payload: payload) { return "Не удалось отправить команду." }
+            return nil
+        }
         if action.hasPrefix("level|") {
+            guard mqtt.status == .online else { return "Нет подключения к брокеру." }
             let parts = action.split(separator: "|", omittingEmptySubsequences: false)
             guard parts.count == 3, let level = Int(parts[2]), (0...12).contains(level) else { return "Некорректный уровень яркости." }
             if parts[1] == "all" {

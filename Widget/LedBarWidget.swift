@@ -2,12 +2,22 @@ import SwiftUI
 import WidgetKit
 import AppIntents
 
-struct LedEntry: TimelineEntry { let date: Date; let state: WidgetState }
+struct LedEntry: TimelineEntry { let date: Date; let state: WidgetState; var highlightedCommand: String? = nil }
+struct CommandFlash: Codable { let id: String; let expires: Date }
 struct LedProvider: TimelineProvider {
     func entry() -> LedEntry { LedEntry(date: .now, state: WidgetBridge.read(WidgetState.self, file: "state.json") ?? WidgetState()) }
-    func placeholder(in context: Context) -> LedEntry { LedEntry(date: .now, state: WidgetState(online: true, level: 6, configured: true)) }
+    func placeholder(in context: Context) -> LedEntry { LedEntry(date: .now, state: WidgetState(online: true, level: 6, configured: true, stripNames: ["Screen", "Wall", "Sofa"], stripIDs: ["", "", ""], stripLevels: [6, 8, 4], updated: .now)) }
     func getSnapshot(in context: Context, completion: @escaping (LedEntry) -> Void) { completion(entry()) }
-    func getTimeline(in context: Context, completion: @escaping (Timeline<LedEntry>) -> Void) { completion(Timeline(entries: [entry()], policy: .after(.now.addingTimeInterval(60)))) }
+    func getTimeline(in context: Context, completion: @escaping (Timeline<LedEntry>) -> Void) {
+        let current = entry()
+        if let flash = WidgetBridge.read(CommandFlash.self, file: "command-flash.json"), flash.expires > .now {
+            let active = LedEntry(date: .now, state: current.state, highlightedCommand: flash.id)
+            let cleared = LedEntry(date: flash.expires, state: current.state)
+            completion(Timeline(entries: [active, cleared], policy: .after(.now.addingTimeInterval(60))))
+        } else {
+            completion(Timeline(entries: [current], policy: .after(.now.addingTimeInterval(60))))
+        }
+    }
 }
 struct LedAction: AppIntent {
     static let title: LocalizedStringResource = "LedBar"
@@ -16,9 +26,9 @@ struct LedAction: AppIntent {
     init(_ action: String) { self.action = action }
     func perform() async throws -> some IntentResult {
         let state = WidgetBridge.read(WidgetState.self, file: "state.json") ?? WidgetState()
-        let needsConnection = action.hasPrefix("level|") || ["cinema", "off", "up", "down"].contains(action)
+        let needsConnection = action.hasPrefix("level|") || action.hasPrefix("command|") || ["cinema", "off", "up", "down"].contains(action)
         if needsConnection {
-            guard state.online, state.configured, Date().timeIntervalSince(state.updated) < 15 else { throw ActionError.offline }
+            guard state.online, (action.hasPrefix("command|") || state.configured), Date().timeIntervalSince(state.updated) < 15 else { throw ActionError.offline }
         }
         if action == "off", !state.delayedEnabled { throw ActionError.delayed }
         let id = UUID()
@@ -29,6 +39,9 @@ struct LedAction: AppIntent {
             try await Task.sleep(for: .milliseconds(100))
             if let result = WidgetBridge.read(WidgetResponse.self, file: response) {
                 if let error = result.error { throw ActionError.failed(error) }
+                if action.hasPrefix("command|") {
+                    try? WidgetBridge.write(CommandFlash(id: String(action.dropFirst("command|".count)), expires: Date().addingTimeInterval(2)), file: "command-flash.json")
+                }
                 return .result()
             }
         }
@@ -52,9 +65,9 @@ struct LedView: View {
                     SliderVisual(name: name, level: index < entry.state.stripLevels.count ? entry.state.stripLevels[index] : 0, target: index < entry.state.stripIDs.count ? entry.state.stripIDs[index] : "")
                 }
                 VStack(spacing: 17) {
-                    Button(intent: LedAction("check")) { Image(systemName: "checkmark").foregroundStyle(.white) }
-                    Button(intent: LedAction("settings")) { Image(systemName: "gearshape").foregroundStyle(.white) }
-                    Button(intent: LedAction("power")) { Image(systemName: "power").foregroundStyle(.white) }
+                    Button(intent: LedAction("check")) { Image(systemName: "checkmark").foregroundStyle(.white) }.accessibilityLabel("Проверить соединение")
+                    Button(intent: LedAction("settings")) { Image(systemName: "gearshape").foregroundStyle(.white) }.accessibilityLabel("Настройки")
+                    Button(intent: LedAction("power")) { Image(systemName: "power").foregroundStyle(.white) }.accessibilityLabel("Выйти из LedBar")
                 }
                 .font(.system(size: 17, weight: .medium))
                 .buttonStyle(.plain)
@@ -76,12 +89,32 @@ private struct SliderVisual: View {
     private let accent = Color(red: 1, green: 0.72, blue: 0.20)
 
     var body: some View {
-        VStack(spacing: 7) {
-            GeometryReader { proxy in
-                let trackWidth = max(0, proxy.size.width * 0.78)
-                let width = max(0, trackWidth - 12)
-                let knobX = 6 + width * fraction
-                ZStack {
+        GeometryReader { proxy in
+            let trackWidth = proxy.size.width * 0.58
+            let thumbHeight: CGFloat = 30
+            let travel = max(0, proxy.size.height - thumbHeight)
+            ZStack {
+                ZStack(alignment: .bottom) {
+                    Capsule().fill(.white.opacity(0.12))
+                    Capsule()
+                        .fill(LinearGradient(colors: [Color(red: 1, green: 0.84, blue: 0.19), accent], startPoint: .top, endPoint: .bottom))
+                        .frame(height: proxy.size.height * fraction)
+                }
+                .frame(width: trackWidth, height: proxy.size.height)
+                Capsule()
+                    .fill(.white)
+                    .frame(width: min(proxy.size.width, trackWidth + 18), height: thumbHeight)
+                    .overlay {
+                        Text(name)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Color.black.opacity(0.82))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.65)
+                            .padding(.horizontal, 3)
+                    }
+                    .position(x: proxy.size.width / 2, y: thumbHeight / 2 + travel * (1 - fraction))
+            }
+            .overlay {
                     VStack(spacing: 0) {
                         ForEach(Array((0...12).reversed()), id: \.self) { value in
                             Button(intent: LedAction("level|\(target)|\(value)")) {
@@ -93,89 +126,81 @@ private struct SliderVisual: View {
                             .frame(height: proxy.size.height / 13)
                         }
                     }
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.12)).frame(height: 7)
-                        Capsule().fill(LinearGradient(colors: [Color(red: 1, green: 0.84, blue: 0.39), accent], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: max(0, width * fraction), height: 7)
-                        HStack(spacing: 0) {
-                            ForEach(0..<13, id: \.self) { index in
-                                Circle()
-                                    .fill(.white.opacity(CGFloat(index) / 12 <= fraction ? 0.72 : 0.22))
-                                    .frame(width: 2, height: 2)
-                                if index < 12 { Spacer(minLength: 0) }
-                            }
-                        }
-                        .frame(width: width)
-                        Capsule()
-                            .fill(.white)
-                            .frame(width: trackWidth + 12, height: 36)
-                            .overlay {
-                                Text(name)
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundStyle(Color.black.opacity(0.82))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.65)
-                                    .padding(.horizontal, 3)
-                            }
-                            .shadow(color: accent.opacity(0.24), radius: 4)
-                            .position(x: knobX, y: proxy.size.height / 2)
-                    }
-                }
-                    .allowsHitTesting(false)
-                    .frame(width: trackWidth)
-                    .frame(maxHeight: .infinity)
-                    .frame(maxWidth: .infinity)
             }
-            .frame(height: 228)
         }
         .frame(maxWidth: .infinity)
     }
 }
 
-private struct ModePreview: View {
-    private let modes = ["Кино", "Чтение", "Вкл", "Выкл"]
+private struct ModeView: View {
+    let state: WidgetState
+    var highlightedCommand: String? = nil
 
     var body: some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text("LedBar").font(.headline.weight(.bold))
-                Spacer()
-                Image(systemName: "checkmark")
-                    .font(.system(size: 13, weight: .black))
-                    .foregroundStyle(Color.green)
-            }
-            Rectangle().fill(.white.opacity(0.14)).frame(height: 1)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
-                ForEach(modes, id: \.self) { mode in
-                    Text(mode)
-                        .font(.system(size: 13, weight: .semibold))
-                        .frame(maxWidth: .infinity, minHeight: 34)
-                        .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        Group {
+            if state.commands.isEmpty {
+                Text("Добавьте команды в настройках LedBar")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            } else {
+                GeometryReader { proxy in
+                    let size = min((proxy.size.width - 8) / 2, (proxy.size.height - 8) / 2)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+                        ForEach(state.commands, id: \.id) { command in
+                            Button(intent: LedAction("command|\(command.id)")) {
+                                ModeButton(name: command.name, highlighted: highlightedCommand == command.id)
+                                    .frame(width: size, height: size)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!command.enabled || !state.online)
+                            .accessibilityLabel(command.name)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
-        .containerBackground(.fill.tertiary, for: .widget)
+        .containerBackground(for: .widget) { Color.clear }
+    }
+}
+
+private struct ModeButton: View {
+    let name: String
+    let highlighted: Bool
+
+    var body: some View {
+        Text(name)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(2)
+            .minimumScaleFactor(0.65)
+            .multilineTextAlignment(.center)
+            .padding(6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                Circle().fill(.white.opacity(0.12))
+                    .overlay(alignment: .bottom) {
+                        if highlighted {
+                            Ellipse().fill(Color.green.opacity(0.85))
+                                .frame(width: 44, height: 12)
+                                .blur(radius: 5)
+                                .padding(.bottom, 3)
+                                .transition(.opacity.animation(.easeOut(duration: 0.5)))
+                        }
+                    }
+                    .clipShape(Circle())
+            }
+            .contentShape(Circle())
     }
 }
 
 struct LedWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LedBarWidget", provider: LedProvider()) { entry in LedView(entry: entry) }
-        .configurationDisplayName("LedBar · Яркость")
-        .description("Макет панели с четырьмя уровнями яркости")
-        .supportedFamilies([.systemMedium])
-    }
-}
-
-struct LedModesWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(kind: "LedBarModesWidget", provider: LedProvider()) { _ in
-            ModePreview()
+        StaticConfiguration(kind: "LedBarWidget", provider: LedProvider()) { entry in
+            ModeView(state: entry.state, highlightedCommand: entry.highlightedCommand)
         }
         .configurationDisplayName("LedBar · Режимы")
-        .description("Макет панели с четырьмя режимами")
+        .description("Первые четыре быстрые команды LedBar")
         .supportedFamilies([.systemSmall])
     }
 }
@@ -194,7 +219,6 @@ struct LedModesWidget: Widget {
 @main struct LedBundle: WidgetBundle {
     @WidgetBundleBuilder var body: some Widget {
         LedWidget()
-        LedModesWidget()
         if #available(macOS 26.0, *) { CinemaControl(); OffControl(); UpControl(); DownControl() }
     }
 }

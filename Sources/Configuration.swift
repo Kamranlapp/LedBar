@@ -33,9 +33,10 @@ struct Command: Codable, Identifiable {
 
     var id = UUID()
     var name = ""
+    var delaySeconds: Int = 0
     var publications = Array(repeating: Publication(), count: 3)
 
-    private enum CodingKeys: String, CodingKey { case id, name, publications }
+    private enum CodingKeys: String, CodingKey { case id, name, publications, delaySeconds }
     private enum LegacyKeys: String, CodingKey { case topic, payload }
 
     init() {}
@@ -44,10 +45,9 @@ struct Command: Codable, Identifiable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
         name = try values.decode(String.self, forKey: .name)
+        delaySeconds = max(0, min(86400, try values.decodeIfPresent(Int.self, forKey: .delaySeconds) ?? 0))
         if let saved = try values.decodeIfPresent([Publication].self, forKey: .publications) {
-            for (index, publication) in saved.prefix(publications.count).enumerated() {
-                publications[index] = publication
-            }
+            publications = saved
         } else {
             let legacy = try decoder.container(keyedBy: LegacyKeys.self)
             publications[0] = Publication(

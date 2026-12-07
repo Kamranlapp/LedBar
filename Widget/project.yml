@@ -13,8 +13,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.kam.ledbar.widget
         PRODUCT_NAME: LedBarWidget
-        MARKETING_VERSION: '1.2.0'
-        CURRENT_PROJECT_VERSION: '5'
+        MARKETING_VERSION: '1.3.0'
+        CURRENT_PROJECT_VERSION: '10'
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Info.plist
         SWIFT_VERSION: '5.0'

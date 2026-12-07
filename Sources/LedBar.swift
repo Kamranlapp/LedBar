@@ -97,7 +97,6 @@ final class LedBarDelegate: NSObject, NSApplicationDelegate {
 struct Controls: View {
     let config: Configuration
     @ObservedObject var mqtt: MQTT
-    @Environment(\.openWindow) private var openWindow
     private var levels: [UUID: Int] { mqtt.levels }
 
     @GestureState private var masterPreview: CGFloat?
@@ -129,12 +128,6 @@ struct Controls: View {
                 Text("LedBar").font(.headline)
                 Spacer()
                 HStack(spacing: 9) {
-                    Button {
-                        openWindow(id: "widget-preview")
-                    } label: {
-                        Label("Предпросмотр", systemImage: "rectangle.on.rectangle")
-                    }
-                    .help("Открыть предпросмотр виджета")
                     ConnectionStatus(mqtt: mqtt) {
                         mqtt.checkConnection()
                     }
@@ -164,7 +157,7 @@ struct Controls: View {
                     .disabled(mqtt.status != .online || !config.strips.contains { topic(for: $0) != nil })
                 }
                 .frame(maxWidth: .infinity)
-                Divider().frame(height: 116)
+                Rectangle().fill(.white.opacity(0.08)).frame(width: 1, height: 116).padding(.top, 18)
                 ForEach(config.strips) { strip in
                     let topic = topic(for: strip)
                     let saved = levels[strip.id] ?? 12
@@ -183,12 +176,15 @@ struct Controls: View {
             }
 
             if !config.commands.isEmpty {
-                Divider()
+                Divider().opacity(0.35)
                 ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(56), spacing: 6), count: 4), alignment: .leading, spacing: 6) {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.fixed(1), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)], spacing: 6) {
                         ForEach(config.commands) { command in
-                            let selected = command.publications.filter { $0.topic != nil }
-                            let messages = command.publications.compactMap { publication -> (topic: String, payload: String)? in
+                            if let index = config.commands.firstIndex(where: { $0.id == command.id }), index % 4 == 1 {
+                                Color.clear.frame(width: 1, height: 26)
+                            }
+                            let selected = command.publications.filter { $0.topic != nil && !$0.payload.isEmpty }
+                            let messages = selected.compactMap { publication -> (topic: String, payload: String)? in
                                 guard let selectedTopic = publication.topic else { return nil }
                                 guard let topic = config.topics.first(where: { $0.id == selectedTopic && $0.isValid }),
                                       publication.payload.utf8.count <= 1_048_576 else { return nil }
@@ -200,10 +196,11 @@ struct Controls: View {
                                 commandID: command.id,
                                 messages: messages,
                                 mqtt: mqtt,
+                                delaySeconds: command.delaySeconds,
                                 delayedPublishEnabled: delayedPublishEnabled
                             )
-                            .opacity(messages.isEmpty || messages.count != selected.count || mqtt.status != .online ? 0.55 : 1)
-                            .disabled(messages.isEmpty || messages.count != selected.count || mqtt.status != .online)
+                            .opacity(messages.isEmpty || messages.count != selected.count || mqtt.status != .online || (command.delaySeconds > 0 && !delayedPublishEnabled) ? 0.55 : 1)
+                            .disabled(messages.isEmpty || messages.count != selected.count || mqtt.status != .online || (command.delaySeconds > 0 && !delayedPublishEnabled))
                         }
                     }
                 }
@@ -211,9 +208,28 @@ struct Controls: View {
             }
 
         }
-        .padding(10)
+        .padding(14)
         .frame(width: 264)
+        .background {
+            ZStack {
+                GlassBackground()
+                Color.black.opacity(0.35)
+            }
+        }
+        .preferredColorScheme(.dark)
     }
+}
+
+private struct GlassBackground: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .hudWindow
+        view.blendingMode = .behindWindow
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {}
 }
 
 private struct WidgetPreviewWindow: View {
@@ -290,81 +306,60 @@ private struct QuickCommandButton: View {
     let commandID: UUID
     let messages: [(topic: String, payload: String)]
     @ObservedObject var mqtt: MQTT
+    let delaySeconds: Int
     let delayedPublishEnabled: Bool
 
-    @State private var holdStartedAt: Date?
-    @State private var holdTask: Task<Void, Never>?
-    @State private var holdTriggered = false
-
     var body: some View {
+        Button(action: runCommand) {
         Text(name)
-            .font(.caption.weight(.semibold))
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(0.88))
             .lineLimit(1)
-            .padding(.horizontal, 5)
-            .frame(width: 56, height: 26)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                TimelineView(.animation(minimumInterval: 1, paused: false)) { timeline in
-                    let remaining = mqtt.scheduleRemainingFraction(for: commandID, at: timeline.date)
-                    if remaining > 0 {
-                        CountdownBorder()
-                            .trim(from: 0, to: remaining)
-                            .stroke(.green, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
-                            .allowsHitTesting(false)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 3)
+            .frame(width: 38, height: 26)
+            .background {
+                ZStack {
+                    TimelineView(.animation(minimumInterval: 1, paused: false)) { timeline in
+                        let remaining = mqtt.scheduleRemainingFraction(for: commandID, at: timeline.date)
+                        if remaining > 0 {
+                            CountdownBorder()
+                                .trim(from: 0, to: remaining)
+                                .stroke(Color(red: 0.56, green: 0.16, blue: 0.24).opacity(0.65),
+                                        style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                                .padding(1)
+                        }
                     }
+                    Capsule().fill(.white.opacity(0.075))
                 }
+                .clipShape(Capsule())
+                .allowsHitTesting(false)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in beginHoldIfNeeded() }
-                    .onEnded { _ in finishPress() }
-            )
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { publishImmediately() }
-            .help(delayedPublishEnabled ? "Нажать — выполнить сейчас; удерживать 2 секунды — выполнить через 5 минут" : name)
-    }
-
-    private func beginHoldIfNeeded() {
-        guard holdStartedAt == nil else { return }
-        holdStartedAt = Date()
-        holdTriggered = false
-        guard delayedPublishEnabled else { return }
-        holdTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            holdTriggered = true
-            mqtt.scheduleInFiveMinutes(commandID: commandID, messages: messages)
+            .overlay {
+                Capsule().strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(Capsule())
         }
+        .buttonStyle(.plain)
+        .help(delaySeconds > 0 ? (delayedPublishEnabled ? "Выполнить через \(delaySeconds) сек." : "Включите отложенную публикацию EMQX в настройках MQTT") : name)
     }
 
-    private func finishPress() {
-        let heldLongEnough = delayedPublishEnabled &&
-            (holdStartedAt.map { Date().timeIntervalSince($0) >= 2 } ?? false)
-        holdTask?.cancel()
-        holdTask = nil
-        if heldLongEnough {
-            if !holdTriggered, delayedPublishEnabled {
-                holdTriggered = true
-                mqtt.scheduleInFiveMinutes(commandID: commandID, messages: messages)
-            }
+    private func runCommand() {
+        if delaySeconds > 0 {
+            guard delayedPublishEnabled else { return }
+            mqtt.schedule(commandID: commandID, messages: messages, delaySeconds: delaySeconds)
         } else {
-            publishImmediately()
-        }
-        holdStartedAt = nil
-        holdTriggered = false
-    }
-
-    private func publishImmediately() {
-        for message in messages {
-            mqtt.publish(topic: message.topic, payload: message.payload)
+            for message in messages {
+                mqtt.publish(topic: message.topic, payload: message.payload)
+            }
         }
     }
 }
 
 private struct CountdownBorder: Shape {
     func path(in rect: CGRect) -> Path {
-        let radius = min(8, rect.height / 2, rect.width / 2)
+        let radius = min(13, rect.height / 2, rect.width / 2)
         var path = Path()
         path.move(to: CGPoint(x: rect.midX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.minY))
@@ -403,18 +398,28 @@ struct BrightnessControl: View {
 
     var body: some View {
         let shown = linkedPreview ?? sharedGesture?.wrappedValue ?? preview ?? CGFloat(level) / 12
-        VStack(spacing: 4) {
+        VStack(spacing: 6) {
+            Text("\(Int((shown * 100).rounded()))%")
+                .font(.system(size: 10, weight: .regular).monospacedDigit())
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: level)
             GeometryReader { geometry in
                 let height = geometry.size.height
                 ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 12).fill(.quaternary)
+                    Capsule().fill(.white.opacity(0.09))
                     Rectangle()
-                        .fill(.linearGradient(colors: [.yellow, Color(red: 1, green: 0.74, blue: 0.32)], startPoint: .top, endPoint: .bottom))
+                        .fill(.linearGradient(colors: [Color(red: 1, green: 0.83, blue: 0.36).opacity(0.7), Color(red: 1, green: 0.67, blue: 0.30).opacity(0.7)], startPoint: .top, endPoint: .bottom))
                         .frame(height: height * shown)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: level)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .contentShape(RoundedRectangle(cornerRadius: 12))
+                .clipShape(Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Capsule())
                 .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
                     .updating(sharedGesture ?? $preview) { value, state, _ in
                         state = fraction(at: value.location.y, height: height)
@@ -423,16 +428,11 @@ struct BrightnessControl: View {
                         commit(Int((fraction(at: value.location.y, height: height) * 12).rounded()))
                     })
             }
-            .frame(width: 45, height: 116)
+            .frame(width: 38, height: 116)
             VStack(spacing: 2) {
                 Text(name)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
-                Text("\(Int((shown * 100).rounded()))%")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: level)
             }
         }
         .accessibilityElement(children: .ignore)
@@ -528,58 +528,69 @@ struct Preferences: View {
             .tabItem { Label("MQTT", systemImage: "network") }
 
             Form {
-                Section("Топики") {
-                    ForEach($config.topics) { $topic in
-                        HStack {
-                            TextField("Топик", text: $topic.path, prompt: Text("home/led/brightness"))
-                                .labelsHidden()
-                            if !topic.isValid && !topic.path.isEmpty {
-                                Image(systemName: "exclamationmark.circle")
-                                    .foregroundStyle(.red).help("Укажите конкретный MQTT-топик без + и #.")
-                            }
-                            Button(role: .destructive) { removeTopic(topic.id) } label: {
-                                Image(systemName: "trash")
-                            }
-                            .help("Удалить топик")
-                        }
-                    }
-                    Button("Добавить топик", systemImage: "plus") { config.topics.append(Topic()) }
-                }
                 Section("Ленты") {
+                    Text("Изменение топика применяется ко всем лентам и командам, которые его используют.")
+                        .font(.caption).foregroundStyle(.secondary)
                     ForEach($config.strips) { $strip in
-                        HStack {
-                            TextField("Название ленты", text: $strip.name).labelsHidden()
-                            topicPicker(selection: $strip.topic)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 12) {
+                                TextField("Название ленты", text: $strip.name)
+                                    .labelsHidden().frame(width: 130)
+                                topicPicker(selection: $strip.topic)
+                                    .labelsHidden()
+                            }
+                            if let id = strip.topic, let index = config.topics.firstIndex(where: { $0.id == id }) {
+                                HStack {
+                                    Text("Адрес топика").foregroundStyle(.secondary).frame(width: 130, alignment: .leading)
+                                    TextField("Адрес топика", text: $config.topics[index].path, prompt: Text("home/led/brightness"))
+                                        .labelsHidden()
+                                    if !config.topics[index].isValid && !config.topics[index].path.isEmpty {
+                                        Image(systemName: "exclamationmark.circle")
+                                            .foregroundStyle(.red).help("Укажите конкретный MQTT-топик без + и #.")
+                                    }
+                                }
+                            }
                         }
+                        .padding(.vertical, 4)
+                    }
+                }
+                Section {
+                    DisclosureGroup("Управление топиками") {
+                        ForEach($config.topics) { $topic in
+                            HStack {
+                                TextField("Топик", text: $topic.path, prompt: Text("home/led/brightness"))
+                                    .labelsHidden()
+                                if !topic.isValid && !topic.path.isEmpty {
+                                    Image(systemName: "exclamationmark.circle")
+                                        .foregroundStyle(.red).help("Укажите конкретный MQTT-топик без + и #.")
+                                }
+                                Button(role: .destructive) { removeTopic(topic.id) } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .help("Удалить топик")
+                            }
+                        }
+                        Button("Добавить топик", systemImage: "plus") { config.topics.append(Topic()) }
                     }
                 }
             }
             .formStyle(.grouped)
             .tabItem { Label("Топики и ленты", systemImage: "lightbulb.led") }
 
-            Form {
-                ForEach($config.commands) { $command in
-                    Section {
-                        TextField("Название кнопки", text: $command.name)
-                        ForEach(command.publications.indices, id: \.self) { index in
-                            HStack(alignment: .top, spacing: 12) {
-                                topicPicker(selection: $command.publications[index].topic)
-                                    .labelsHidden()
-                                    .frame(width: 190, alignment: .leading)
-                                TextEditor(text: $command.publications[index].payload)
-                                    .font(.system(.body, design: .monospaced))
-                                    .frame(height: 44)
-                                    .accessibilityLabel("Payload \(index + 1)")
-                            }
-                        }
-                        Button("Удалить команду", role: .destructive) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach($config.commands) { $command in
+                        CommandSettingsCard(command: $command, topics: config.topics) {
                             config.commands.removeAll { $0.id == command.id }
                         }
                     }
+                    Button("Добавить команду", systemImage: "plus") {
+                        let command = Command()
+                        config.commands.append(command)
+                    }
                 }
-                Button("Добавить команду", systemImage: "plus") { config.commands.append(Command()) }
+                .padding(20)
             }
-            .formStyle(.grouped)
             .tabItem { Label("Команды", systemImage: "bolt") }
             Form {
                 Text("Выберите одну и ту же папку в iCloud Drive на обоих Mac. Настройки подключения, топики и команды будут общими.")
@@ -641,5 +652,66 @@ struct Preferences: View {
         config.broker = broker
         sync.update(config)
         mqtt.connect(broker, password: password)
+    }
+}
+
+private struct CommandSettingsCard: View {
+    @Binding var command: Command
+    let topics: [Topic]
+    let remove: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Button { expanded.toggle() } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .frame(width: 16)
+                }.buttonStyle(.plain).accessibilityLabel(expanded ? "Свернуть команду" : "Развернуть команду")
+                TextField("Название кнопки", text: $command.name)
+                Text("Задержка, сек.").font(.caption).foregroundStyle(.secondary)
+                TextField("Задержка, сек.", value: $command.delaySeconds, format: .number)
+                    .labelsHidden().frame(width: 65)
+                    .onChange(of: command.delaySeconds) { _, value in
+                        if !(0...86400).contains(value) { command.delaySeconds = min(86400, max(0, value)) }
+                    }
+            }
+            if expanded {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(topics) { topic in
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(topic.path.isEmpty ? "Пустой топик" : topic.path)
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    .help(topic.path)
+                                TextField("Значение", text: payload(for: topic.id))
+                                    .font(.system(.body, design: .monospaced))
+                                    .accessibilityLabel("Значение для \(topic.path)")
+                            }.frame(minWidth: 100, maxWidth: .infinity)
+                        }
+                    }.frame(minWidth: 440, alignment: .leading)
+                }
+                if topics.isEmpty {
+                    Text("Добавьте топики во вкладке «Топики и ленты».")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Удалить команду", role: .destructive, action: remove)
+            }
+        }
+        .padding(12)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func payload(for topicID: UUID) -> Binding<String> {
+        Binding(
+            get: { command.publications.first(where: { $0.topic == topicID })?.payload ?? "" },
+            set: { value in
+                if let index = command.publications.firstIndex(where: { $0.topic == topicID }) {
+                    command.publications[index].payload = value
+                } else if !value.isEmpty {
+                    command.publications.append(Command.Publication(topic: topicID, payload: value))
+                }
+            }
+        )
     }
 }

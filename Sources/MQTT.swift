@@ -21,6 +21,10 @@ final class MQTT: ObservableObject {
     )) ?? [:]
     var scheduledCommands: Set<UUID> { Set(scheduleDeadlines.keys) }
     private var pendingCommand: UUID?
+    private var pendingDelay: Int = 300
+    private var scheduleDurations: [UUID: Double] = (try? JSONDecoder().decode(
+        [UUID: Double].self, from: UserDefaults.standard.data(forKey: "scheduleDurations") ?? Data()
+    )) ?? [:]
     private var pendingSchedule: Set<UInt16> = []
     private var scheduleTimeout: Task<Void, Never>?
     var isScheduling: Bool { !pendingSchedule.isEmpty }
@@ -189,11 +193,17 @@ final class MQTT: ObservableObject {
     }
 
     func scheduleInFiveMinutes(commandID: UUID, messages: [(topic: String, payload: String)]) {
+        schedule(commandID: commandID, messages: messages, delaySeconds: 300)
+    }
+
+    func schedule(commandID: UUID, messages: [(topic: String, payload: String)], delaySeconds: Int) {
         guard status == .online, !isScheduling, !messages.isEmpty else { return }
-        let delayedTopics = messages.map { "$delayed/300/" + $0.topic }
+        guard (1...86400).contains(delaySeconds) else { return }
+        let delayedTopics = messages.map { "$delayed/\(delaySeconds)/" + $0.topic }
         scheduleDeadlines.removeValue(forKey: commandID)
         guard delayedTopics.allSatisfy({ Topic(path: $0).isValid }) else { return }
         pendingCommand = commandID
+        pendingDelay = delaySeconds
 
         var batch = Data()
         for (topic, message) in zip(delayedTopics, messages) {
@@ -213,12 +223,15 @@ final class MQTT: ObservableObject {
     func scheduleRemainingFraction(for commandID: UUID, at date: Date = Date()) -> CGFloat {
         guard let deadline = scheduleDeadlines[commandID] else { return 0 }
         let remaining = deadline.timeIntervalSince(date)
-        return min(1, max(0, CGFloat(remaining / 300)))
+        return min(1, max(0, CGFloat(remaining / (scheduleDurations[commandID] ?? 300))))
     }
 
     private func saveScheduleDeadlines() {
         if let data = try? JSONEncoder().encode(scheduleDeadlines) {
             UserDefaults.standard.set(data, forKey: "scheduleDeadlines")
+        }
+        if let data = try? JSONEncoder().encode(scheduleDurations) {
+            UserDefaults.standard.set(data, forKey: "scheduleDurations")
         }
     }
 
@@ -301,7 +314,8 @@ final class MQTT: ObservableObject {
                 let identifier = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
                 if pendingSchedule.remove(identifier) != nil, pendingSchedule.isEmpty {
                     if let pendingCommand {
-                        scheduleDeadlines[pendingCommand] = Date().addingTimeInterval(300)
+                        scheduleDeadlines[pendingCommand] = Date().addingTimeInterval(TimeInterval(pendingDelay))
+                        scheduleDurations[pendingCommand] = TimeInterval(pendingDelay)
                         saveScheduleDeadlines()
                     }
                     finishSchedule()
